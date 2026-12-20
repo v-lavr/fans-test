@@ -1,58 +1,115 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# FansAPI · P1
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+Laravel 13 tracks public profiles for local users. Each profile has one shared
+schedule and one accepted snapshot per source scope. The operator UI uses Blade.
+No frontend build is required.
 
-## About Laravel
+**Live acceptance is open.** The default scraper is a direct anonymous HTTP
+adapter. It returned HTTP 400 during verification. The planned imperatrona
+integration is absent. Playwright is an explicit placeholder. The fixture
+path works independently and is never a fallback for live work.
 
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
+## Local setup
 
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
+Use PHP 8.4 with pdo_mysql, pcntl, posix and curl, Composer and Docker Compose.
+From a fresh checkout run the following. Preserve any existing .env.
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
-
-## Learning Laravel
-
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework.
-
-In addition, [Laracasts](https://laracasts.com) contains thousands of video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
-
-You can also watch bite-sized lessons with real-world projects on [Laravel Learn](https://laravel.com/learn), where you will be guided through building a Laravel application from scratch while learning PHP fundamentals.
-
-## Agentic Development
-
-Laravel's predictable structure and conventions make it ideal for AI coding agents like Claude Code, Cursor, and GitHub Copilot. Install [Laravel Boost](https://laravel.com/docs/ai) to supercharge your AI workflow:
-
-```bash
-composer require laravel/boost --dev
-
-php artisan boost:install
+```sh
+composer install
+cp -n .env.example .env
+php artisan key:generate
 ```
 
-Boost provides your agent 15+ tools and skills that help agents build Laravel applications while following best practices.
+Generate a local password with `openssl rand -hex 24` and set DB_PASSWORD in
+.env before starting the database. Keep that value for the lifetime of the volume.
+Set PROFILE_PROVIDER=fixture for the local demo. The example uses MySQL on
+127.0.0.1:13306 and Redis on 127.0.0.1:16379 with Predis. These settings are
+for isolated local development only.
 
-## Contributing
+```sh
+docker compose up -d
+docker compose exec -T mysql sh -c 'until MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -e "SELECT 1" >/dev/null 2>&1; do sleep 2; done; MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -e "CREATE DATABASE IF NOT EXISTS fansapi_test"'
+php artisan config:clear
+php artisan migrate
+php artisan db:seed --class=LocalUserSeeder
+```
 
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
+The seeder prompts for email and password (12+ characters). Run it once per user.
+Use alice@example.test and bob@example.test to follow the examples. The Laravel
+login is local. No OnlyFans credentials are used.
 
-## Code of Conduct
+## Run
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+Start each long-running process in its own terminal using the same environment.
 
-## Security Vulnerabilities
+```sh
+php artisan horizon
+php artisan schedule:work
+php artisan serve
+```
 
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
+Open [the login page](http://127.0.0.1:8000/login), sign in and add
+`madison420ivy`. Refresh the list to see the latest state. A second user must
+track the same name before viewing it. This reuses pending work or a fresh result.
+The local fixture contains only this username. Other names fail explicitly.
 
-## License
+Equivalent CLI operations:
 
-The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+```sh
+php artisan profiles:fetch madison420ivy --user=alice@example.test
+php artisan profiles:fetch madison420ivy --user=bob@example.test
+php artisan profiles:schedule
+php artisan profiles:show madison420ivy --raw
+```
+
+A queue receipt does not establish a successful refresh. Check the source label,
+refresh_status and last_success_at. The raw option prints personal profile data
+to the terminal. Do not copy it into logs.
+
+To switch providers, drain and stop the scheduler and workers, edit PROFILE_PROVIDER,
+run `php artisan config:clear` and restart the processes. Keep the fixture and
+live checks separate. To make a single live check, leave the scheduler stopped,
+select scraper, enqueue the target once and run
+`/usr/bin/time -l php artisan queue:work redis --once` on macOS. Inspect the
+result with profiles:show. If a valid response is available, compare all public
+fields including nested and null values against the same response, verify
+madison420ivy / 5140520 and check likes against reactedCount.
+Switch back explicitly for fixture work. Stop containers with `docker compose stop`.
+
+## Checks and results
+
+Run `php artisan test --compact` against the dedicated local fansapi_test database.
+The suite rebuilds that database. Never point it at a shared DB. Redis test keys
+use a separate prefix and logical databases 12 and 13. Run the suite serially.
+
+Local observations on 2026-12-20:
+
+- PHPUnit passed 5 tests and 58 assertions, including the existing health check.
+  Coverage includes invalid responses, failed requests, valid zero, the 100000
+  boundary, deduplication, stale snapshot and status writes, and running expiry.
+  Ordering uses a controlled second MySQL connection, not a destructive worker crash.
+- Two HTTP sessions and real Horizon with the fixture produced two tracking links,
+  one profile and one matching full JSON snapshot.
+  The repeat run recorded 49.67 ms for the job. Checked sign-in, ownership, direct
+  link denial, invalid input, pending and fresh submissions, detail view and logout.
+- Separate direct live fetch, one PHP worker sample: HTTP 400, failed, no accepted
+  snapshot. Job 525.51 ms, process wall time 0.81 s, peak RSS 61,652,992 bytes.
+  These measure a failed request. No successful live performance claim is made.
+- A separate clean Chrome page check returned HTTP 200, 87 fields, target ID
+  5140520 and reactedCount 617431. This browser observation was outside the app
+  and did not verify live persistence. The count is time-dependent.
+
+## Design limits
+
+MySQL stores full JSON. Redis protects unique dispatch and execution. Each refresh
+gets an attempt_id UUID. Only the current running attempt may save a result.
+After the first upstream revision, subsequent responses must carry a strictly
+higher revision. Unversioned live profiles keep revision null.
+A successful update is due again after 24 hours above 100000 likes or 72 hours
+otherwise. The minute scheduler expires running attempts older than 90 seconds.
+The single local worker uses a 25 s HTTP deadline, 35 s job timeout, 40 s supervisor
+timeout, 50 s lease and 60 s retry_after. Each job attempts once. Failed due profiles
+can be selected on the next scan. Keep automatic scheduling off for unavailable live
+sources. P1 does not implement incident replay, account fairness or retry policy.
+
+See [architecture](architecture.md) and the [P1 specification](specs/001-refresh-public-profiles/spec.md).

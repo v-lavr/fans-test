@@ -1,0 +1,88 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\Profile;
+use App\Profiles\Actions\RefreshProfile;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Process;
+use Tests\TestCase;
+
+class ProfileValidationTest extends TestCase
+{
+    use RefreshDatabase;
+
+    public function test_invalid_and_failed_responses_preserve_the_snapshot(): void
+    {
+        config(['profiles.provider' => 'scraper']);
+        $p = Profile::create(['scope' => 'live', 'username' => 'madison420ivy']);
+        $base = ['id' => 5140520, 'username' => 'madison420ivy', 'favoritedCount' => 42, 'extra' => ['nested' => null]];
+        $seq = Process::sequence([
+            json_encode($base + ['reactedCount' => 0]),
+            Process::result(errorOutput: '429', exitCode: 1),
+            Process::result(errorOutput: '500', exitCode: 1),
+            'broken',
+            json_encode($base),
+        ]);
+        Process::fake(['*' => $seq]);
+        foreach ([-1, 'abc', null, false] as $v) {
+            $seq->push(json_encode($base + ['reactedCount' => $v]));
+        }
+        $seq->push(json_encode(['id' => 123, 'username' => 'madison420ivy', 'reactedCount' => 1]));
+        $action = app(RefreshProfile::class);
+        $action->execute($p->id);
+        $p->refresh();
+        $this->assertSame(0, $p->likes);
+        $this->assertTrue(property_exists($p->raw_payload->extra, 'nested'));
+        $before = $p->only('likes', 'revision', 'raw_payload', 'last_success_at', 'next_due_at');
+        $this->travel(73)->hours();
+        for ($i = 0; $i < 9; $i++) {
+            $action->execute($p->id);
+            $p->refresh();
+            $this->assertSame('failed', $p->refresh_status);
+            $this->assertEquals($before, $p->only(array_keys($before)));
+        }
+        $this->assertTrue($seq->isEmpty());
+    }
+
+    public function test_only_a_strictly_newer_revision_can_replace_a_versioned_snapshot(): void
+    {
+        config(['profiles.provider' => 'scraper']);
+        $profile = Profile::create(['scope' => 'live', 'username' => 'madison420ivy']);
+        $identity = ['id' => 5140520, 'username' => 'madison420ivy'];
+        $responses = Process::sequence();
+        foreach ([
+            ['likes' => 120000, 'revision' => 10],
+            ['profile' => ['likes' => 121000], 'revision' => 11],
+            ['likes' => 120000, 'revision' => 10],
+            ['likes' => 0, 'revision' => 11],
+            ['reactedCount' => 0],
+            ['likes' => 122000, 'revision' => 12],
+        ] as $body) {
+            $responses->push(json_encode($identity + $body));
+        }
+        Process::fake(['*' => $responses]);
+        $action = app(RefreshProfile::class);
+        $action->execute($profile->id);
+        $this->assertSame(10, $profile->refresh()->revision);
+        $this->travel(25)->hours();
+        $action->execute($profile->id);
+        $this->assertSame(11, $profile->refresh()->revision);
+        $this->assertSame(121000, $profile->likes);
+        $snapshot = $profile->only('likes', 'revision', 'raw_payload', 'last_success_at', 'next_due_at');
+        $this->travel(25)->hours();
+        for ($i = 0; $i < 3; $i++) {
+            $previous = $profile->attempt_id;
+            $action->execute($profile->id);
+            $profile->refresh();
+            $this->assertNotSame($previous, $profile->attempt_id);
+            $this->assertSame('failed', $profile->refresh_status);
+            $this->assertEquals($snapshot, $profile->only(array_keys($snapshot)));
+        }
+        $action->execute($profile->id);
+        $this->assertSame(12, $profile->refresh()->revision);
+        $this->assertSame('succeeded', $profile->refresh_status);
+        $this->assertNull($profile->failure_summary);
+        $this->assertTrue($responses->isEmpty());
+    }
+}

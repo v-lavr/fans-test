@@ -15,5 +15,9 @@
     },
     "optionalDependencies": {
         "@laravel/multiplex": "^0.4.1"
+    },
+    "dependencies": {
+        "@imperatrona/onlyfans-scraper": "^1.0.6",
+        "axios": "^1.22.0"
     }
 }
