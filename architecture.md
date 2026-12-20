@@ -45,7 +45,7 @@ lifetime. No database transaction stays open during a network call.
 | PHP 8.4 and Laravel 13 | One application for commands, HTTP reads, scheduling and jobs |
 | Artisan | Track a username, request a due refresh, inspect a snapshot or run a scan |
 | Scheduler | Scan tracked profiles in batches of 100 once per minute |
-| Redis | Store queued jobs, dispatch uniqueness keys and execution locks |
+| Redis | Store queued jobs, account rate counters and execution locks |
 | Horizon | Run and supervise the local worker |
 | RefreshProfileJob | Carry profile and account IDs, pace dispatch and release retryable jobs |
 | RefreshProfile | Coordinate eligibility, locking, retrieval, validation and conditional persistence |
@@ -138,6 +138,10 @@ erDiagram
         json raw_payload
         string refresh_status
         string failure_summary
+        uuid dispatch_id
+        int fetch_attempts
+        datetime retry_at
+        datetime queued_at
         uuid attempt_id
         bigint revision
         datetime last_attempt_at
@@ -152,16 +156,16 @@ New tracked rows may have no accepted snapshot. A null due time makes them eligi
 immediately. A failed first fetch must never look like a profile with zero likes.
 
 The live provider supplies reactedCount. The normalizer also accepts likes and
-profile.likes. Counts must be nonnegative integers. The refresh action trusts
-the provider to return the requested profile. Preserve every public field in raw_payload, including
+profile.likes. Counts must be nonnegative integers. The refresh action verifies the returned username, positive integer ID and any
+previously accepted external ID. Preserve every public field in raw_payload, including
 nested objects, unknown keys and explicit nulls. Name, avatar, media counts and
 subscriber count are optional. Never interpret upstream HTML as trusted markup.
 
 ## Refresh lifecycle
 
 1. Manual and scheduled requests use the same eligibility rule. A fresh profile
-   reuses the saved result. A unique job key based on the profile row suppresses
-   duplicate pending work across all tracking users.
+   reuses the saved result. A conditional MySQL update assigns one dispatch_id
+   for all tracking users. An expired ID cannot reserve a new attempt.
 2. Acquire a nonblocking Redis lock for that profile. Recheck scope and eligibility.
    Assign a new attempt_id UUID in a short row-locked transaction before calling the source.
 3. Validate the response before replacing data. Reject errors,
@@ -193,13 +197,16 @@ the expired row during the same pass. No additional service is required.
 
 ## Queue recovery
 
-A shared profile remains the unit of uniqueness. The requesting user owns the
-dispatch slot, or the lowest linked user ID for a scheduler scan. Cache locks
-serialize each account’s slot counter. Excess jobs enter Redis with a delay.
-The job permits three deliveries. HTTP 429 uses jitter, transient server errors
-use exponential backoff and fetch timeouts use increasing delays. Permanent
-errors fail immediately. A terminal failure pauses automatic dispatch for an
-hour. The original snapshot and its due time survive failed attempts.
+A manual request uses its initiator’s account. The scheduler uses the lowest
+linked user ID. Laravel RateLimiter checks both dispatch and execution per account.
+Throttled deliveries leave fetch_attempts unchanged. The job permits three actual
+fetches within a 15-minute delivery window. The scheduler invalidates lost jobs
+after 15 minutes past queued_at or retry_at, whichever is later. A new scan can
+then reserve a fresh dispatch ID. HTTP 429 uses jitter. Transient server errors
+use exponential backoff. Network failures and timeouts use increasing delays.
+After exhaustion retry_at schedules a new cycle in one hour. HTTP 403 waits one
+day. Other permanent 4xx responses require a manual request. Failed attempts
+keep the previous snapshot and next_due_at.
 
 ## Operator experience
 

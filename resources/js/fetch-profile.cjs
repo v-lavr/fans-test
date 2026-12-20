@@ -21,6 +21,7 @@ async function fetchProfile(username) {
 }
 
 fetchProfile(process.argv[2]).catch((error) => {
-    process.stderr.write(String(error.response?.status ?? 0));
+    const transient = ['ETIMEDOUT', 'ECONNRESET', 'ECONNABORTED', 'EAI_AGAIN', 'ECONNREFUSED'];
+    process.stderr.write(transient.includes(error.code) ? 'NETWORK_ERROR' : String(error.response?.status ?? 0));
     process.exitCode = 1;
 });

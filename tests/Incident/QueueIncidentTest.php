@@ -50,11 +50,11 @@ class QueueIncidentTest extends TestCase
         parent::tearDown();
     }
 
-    private function work(int $jobs = 1): void
+    private function work(int $jobs = 1, bool $simulated = false): void
     {
         $this->artisan('queue:work', [
             'connection' => 'redis', '--queue' => $this->queue,
-            '--max-jobs' => $jobs, '--sleep' => 1, '--max-time' => 15,
+            '--max-jobs' => $jobs, '--stop-when-empty' => $simulated, '--sleep' => $simulated ? 0 : 1, '--max-time' => 15,
         ])->assertSuccessful();
     }
 
@@ -79,7 +79,7 @@ class QueueIncidentTest extends TestCase
             $this->assertSame('Queued', app(TrackProfile::class)->execute($account, $name));
         }
         $this->assertSame(count($cases), $redis->size($this->queue));
-        $attempts = $completed = $valid = $peak = 0;
+        $attempts = $completed = $valid = $peak = $throttled = 0;
         $trace = [];
         $limited = true;
         Event::listen(MessageLogged::class, function (MessageLogged $event) use (&$trace) {
@@ -105,7 +105,12 @@ class QueueIncidentTest extends TestCase
                 : Process::result(errorOutput: (string) $response['status'], exitCode: 1);
         });
         $waits = [];
-        Event::listen(JobProcessed::class, function () use (&$trace, &$waits, &$completed, &$valid, &$peak, $sent, $redis, &$limited, $cases) {
+        Event::listen(JobProcessed::class, function () use (&$trace, &$waits, &$completed, &$valid, &$peak, $sent, $redis, &$limited, $cases, &$throttled) {
+            if (! isset($trace['name'])) {
+                $throttled++;
+
+                return;
+            }
             $name = $trace['name'];
             $row = Profile::where('username', $name)->firstOrFail();
             $waits[$name] ??= round(($trace['start'] - $sent[$name]) / 1e6, 1);
@@ -124,7 +129,17 @@ class QueueIncidentTest extends TestCase
                 $waits[$name], $limited ? $age : '-', $row->refresh_status, $row->likes, $row->revision ?? 'null');
         });
 
-        $this->work(count($cases));
+        $drain = function (int $target) use (&$attempts, &$limited): void {
+            $deadline = time() + 20;
+            while ($attempts < $target && time() < $deadline) {
+                if (! $limited) {
+                    $this->travel(1)->seconds();
+                }
+                $this->work($target - $attempts, ! $limited);
+            }
+            $this->assertSame($target, $attempts);
+        };
+        $drain(count($cases));
         $zeros = Profile::where('likes', 0)->where('refresh_status', 'succeeded')->count();
         fprintf(STDERR, "burst processed=%d attempts=%d valid=%d attempts_per_valid=%.2f false_successes=%d peak_pending_age_s=%d first_B_wait_ms=%.1f\n",
             $completed, $attempts, $valid, $attempts / max(1, $valid), $zeros, $peak, $waits['b_one']);
@@ -150,7 +165,7 @@ class QueueIncidentTest extends TestCase
         fprintf(STDERR, "limits_cleared simulated_advance_s=61 queued=%d still_zero=%d\n", $redis->size($this->queue), Profile::where('likes', 0)->count());
         if (! $this->broken) {
             $this->assertSame(11, $redis->size($this->queue));
-            $this->work(11);
+            $drain(26);
             $this->assertSame(26, $attempts);
             $this->assertSame(15, $valid);
             foreach (Profile::all() as $row) {
@@ -161,8 +176,8 @@ class QueueIncidentTest extends TestCase
             }
         }
         $this->assertSame(0, $redis->size($this->queue));
-        fprintf(STDERR, "final deliveries=%d attempts=%d valid=%d attempts_per_valid=%.2f wrong_zeros=%d queue_remaining=0\n",
-            $completed, $attempts, $valid, $attempts / $valid, Profile::where('likes', 0)->count());
+        fprintf(STDERR, "final deliveries=%d throttled=%d attempts=%d valid=%d attempts_per_valid=%.2f wrong_zeros=%d queue_remaining=0\n",
+            $completed + $throttled, $throttled, $attempts, $valid, $attempts / $valid, Profile::where('likes', 0)->count());
     }
 
     public function test_late_old_format_response(): void
@@ -204,7 +219,8 @@ class QueueIncidentTest extends TestCase
         $job = $redis->pop($this->queue);
         $this->assertSame(1, $job->attempts());
         // Invoke the action while the actual Redis delivery remains reserved, withholding ACK.
-        app(RefreshProfile::class)->execute(Profile::sole()->id);
+        $profile = Profile::sole();
+        app(RefreshProfile::class)->execute($profile->id, $profile->dispatch_id);
         $this->assertSame(0, DB::transactionLevel());
         $this->assertSame(1, $redis->reservedSize($this->queue));
         $before = Profile::sole()->getAttributes();

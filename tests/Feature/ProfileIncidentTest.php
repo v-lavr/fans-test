@@ -11,6 +11,7 @@ use Illuminate\Queue\Events\JobProcessed;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Str;
 use Tests\TestCase;
 
 class ProfileIncidentTest extends TestCase
@@ -110,22 +111,32 @@ class ProfileIncidentTest extends TestCase
     {
         config(['profiles.provider' => 'scraper']);
         $profile = Profile::create(['scope' => 'live', 'username' => 'policy']);
+        $this->freezeSecond();
         $responses = Process::sequence();
-        foreach ([429, 429, 500, 503, 408, 408, 404, 403, 429] as $status) {
+        foreach ([429, 429, 500, 503, 408, 408, 404, 403, 429, 'NETWORK_ERROR'] as $status) {
             $responses->push(Process::result(errorOutput: (string) $status, exitCode: 1));
         }
+        $responses->push(json_encode(['id' => 42, 'username' => 'policy', 'reactedCount' => 120000]));
         Process::fake(['*' => $responses]);
         $action = app(RefreshProfile::class);
-        foreach ([1, 2] as $attempt) {
-            $delay = $action->execute($profile->id, $attempt, 3);
-            $this->assertGreaterThanOrEqual(10 * $attempt, $delay);
-            $this->assertLessThanOrEqual(25 * $attempt, $delay);
-        }
-        foreach ([[1, 5], [2, 10], [1, 10], [2, 20], [1, 0], [1, 0], [3, 0]] as [$attempt, $seconds]) {
-            $this->assertSame($seconds, $action->execute($profile->id, $attempt, 3));
-            $this->assertSame($seconds ? 'queued' : 'failed', $profile->refresh()->refresh_status);
+        $dispatch = (string) Str::uuid();
+        foreach ([[1, 10, 25], [2, 20, 50], [1, 5, 5], [2, 10, 10], [1, 10, 10], [2, 20, 20],
+            [1, null, null], [1, 86400, 86400], [3, 3600, 3600], [1, 10, 10]] as [$attempt, $min, $max]) {
+            $profile->forceFill(['dispatch_id' => $dispatch, 'fetch_attempts' => $attempt - 1, 'refresh_status' => 'queued'])->save();
+            $action->execute($profile->id, $dispatch);
+            $profile->refresh();
+            $this->assertSame($min && $min < 3600 ? 'queued' : 'failed', $profile->refresh_status);
             $this->assertNull($profile->last_success_at);
+            if ($min === null) {
+                $this->assertNull($profile->retry_at);
+            } else {
+                $this->assertTrue($profile->retry_at->betweenIncluded(now()->addSeconds($min), now()->addSeconds($max)));
+                $this->travel($max)->seconds();
+            }
         }
+        $action->execute($profile->id, $dispatch);
+        $this->assertSame('succeeded', $profile->refresh()->refresh_status);
+        $this->assertSame(120000, $profile->likes);
         $this->assertTrue($responses->isEmpty());
     }
 }

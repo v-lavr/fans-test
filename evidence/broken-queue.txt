@@ -1,22 +1,22 @@
-account=A profile=a_limit_1 job=cc4cea49-7ea1-4502-9f07-817c812a2507 delivery=1 attempt=05ad1d3d-aa65-49de-8ce0-485a73c0d6e9 http=429 retry_s=- first_wait_ms=354.5 first_wave_pending_age_s=0 status=succeeded likes=0 revision=null
-account=A profile=a_limit_2 job=b81bf939-14af-4281-8b09-bfa5f3432f2b delivery=1 attempt=6be7ad59-4046-44a8-90e3-d6c1c057cdb6 http=429 retry_s=- first_wait_ms=584.4 first_wave_pending_age_s=0 status=succeeded likes=0 revision=null
-account=A profile=a_limit_3 job=023e3176-53d9-4c30-9e90-0a84f8d1cf6a delivery=1 attempt=7c5e3487-dca3-46fc-b40a-0bd4cd57ad09 http=429 retry_s=- first_wait_ms=844.6 first_wave_pending_age_s=1 status=succeeded likes=0 revision=null
-account=A profile=a_limit_4 job=c1c04998-bba2-41ca-a0ed-4fc008283251 delivery=1 attempt=51f693f3-c739-43f8-9f96-27882f6068fe http=429 retry_s=- first_wait_ms=1105.6 first_wave_pending_age_s=1 status=succeeded likes=0 revision=null
-account=A profile=a_limit_5 job=ddb34da5-2bd3-4c2c-9042-d0116100b4a1 delivery=1 attempt=a77a86f4-aae8-4e64-b426-a07b0a845456 http=429 retry_s=- first_wait_ms=1368.7 first_wave_pending_age_s=1 status=succeeded likes=0 revision=null
-account=A profile=a_limit_6 job=b38f459c-4879-4a1f-be9a-1b2686856890 delivery=1 attempt=fc8d96f1-fa6f-427c-b4a0-e9ad7b508e4d http=429 retry_s=- first_wait_ms=1626.9 first_wave_pending_age_s=2 status=succeeded likes=0 revision=null
-account=A profile=a_limit_7 job=87eadc6f-a08a-4eb3-b91d-84c2574eea3c delivery=1 attempt=604ac419-ed59-4c58-8fe9-ac0662adb5a2 http=429 retry_s=- first_wait_ms=1888.5 first_wave_pending_age_s=2 status=succeeded likes=0 revision=null
-account=A profile=a_limit_8 job=eba92456-9b56-42e4-8501-827b6a09dc33 delivery=1 attempt=7215d319-52fd-4d8a-9346-1b9cf69fdaf7 http=429 retry_s=- first_wait_ms=2147.5 first_wave_pending_age_s=2 status=succeeded likes=0 revision=null
-account=A profile=a_limit_9 job=40bf5727-f4ad-4fa7-ba23-4944179534b2 delivery=1 attempt=3e58baa0-233c-41d4-ad00-1f78c08fd2d8 http=429 retry_s=- first_wait_ms=2530.3 first_wave_pending_age_s=3 status=succeeded likes=0 revision=null
-account=A profile=a_limit_10 job=bbabe4a2-c8d1-410d-929a-7f09c9fbdb98 delivery=1 attempt=5c88a634-1385-4046-bb79-47fe41ac2cee http=429 retry_s=- first_wait_ms=2821.7 first_wave_pending_age_s=3 status=succeeded likes=0 revision=null
-account=A profile=a_server job=ed0f1f29-d734-4577-8c92-c62242ca2878 delivery=1 attempt=6d9a0d3d-337d-4727-bdb0-001e69965858 http=500 retry_s=- first_wait_ms=3069.7 first_wave_pending_age_s=3 status=succeeded likes=0 revision=null
-account=A profile=a_nested job=b431db42-0cbb-4977-8a0d-f0fd89ea760e delivery=1 attempt=a5cc496f-d716-4fb2-8870-11c5db8cdbc1 http=200 retry_s=- first_wait_ms=3073.7 first_wave_pending_age_s=3 status=succeeded likes=0 revision=11
-account=B profile=b_one job=70c5ed18-ad07-4e29-86dc-61024604ec27 delivery=1 attempt=2d383832-64a0-442f-9220-7f457daa26f9 http=200 retry_s=- first_wait_ms=3100.4 first_wave_pending_age_s=3 status=succeeded likes=120000 revision=10
-account=B profile=b_two job=a5dd6688-7b5d-4082-9ee3-7fddf0b3e265 delivery=1 attempt=532d3a03-6589-44af-9dc0-3ce8b51dfd59 http=200 retry_s=- first_wait_ms=3106.6 first_wave_pending_age_s=3 status=succeeded likes=120000 revision=10
-account=B profile=b_three job=7f643259-6c61-49b7-bdf5-bce9aac9f9b5 delivery=1 attempt=af8640d5-58c5-4b87-90a0-473ec7c6049c http=200 retry_s=- first_wait_ms=3110.2 first_wave_pending_age_s=0 status=succeeded likes=120000 revision=10
-burst processed=15 attempts=15 valid=3 attempts_per_valid=5.00 false_successes=12 peak_pending_age_s=3 first_B_wait_ms=3100.4
+account=A profile=a_limit_1 job=5cdbad26-e89a-4d5c-a7f6-abd0a3508396 delivery=1 attempt=c49f035e-d070-48df-b45a-0779d81323c2 http=429 retry_s=- first_wait_ms=375.7 first_wave_pending_age_s=1 status=succeeded likes=0 revision=null
+account=A profile=a_limit_2 job=8503768a-2e24-40ce-ad90-90196ca092d4 delivery=1 attempt=d06631d2-5355-4396-817e-6fb455f1509d http=429 retry_s=- first_wait_ms=613.9 first_wave_pending_age_s=1 status=succeeded likes=0 revision=null
+account=A profile=a_limit_3 job=087d1cc0-080b-4002-b4de-6aac1830af6d delivery=1 attempt=0c5e2341-6764-4f6e-b8e8-7c2feebb349a http=429 retry_s=- first_wait_ms=879.2 first_wave_pending_age_s=1 status=succeeded likes=0 revision=null
+account=A profile=a_limit_4 job=a0096eed-5ebf-4459-ac1e-020a7fa18e43 delivery=1 attempt=5bb10665-f022-41e7-b88f-7d0b9bfe867c http=429 retry_s=- first_wait_ms=1163.3 first_wave_pending_age_s=1 status=succeeded likes=0 revision=null
+account=A profile=a_limit_5 job=a6e39f9a-b442-47bc-9d20-6a49d3bcf7e6 delivery=1 attempt=9f412137-ecd7-4e2d-a31b-daa8e4408499 http=429 retry_s=- first_wait_ms=1425.8 first_wave_pending_age_s=1 status=succeeded likes=0 revision=null
+account=A profile=a_limit_6 job=b941ce4d-1d67-49de-9e60-e7253e611cb8 delivery=1 attempt=4beed0fa-55c8-4e83-a769-9f3e085bc03f http=429 retry_s=- first_wait_ms=1690.3 first_wave_pending_age_s=2 status=succeeded likes=0 revision=null
+account=A profile=a_limit_7 job=d79a603a-0a7a-4e2b-88b7-c7f50c76da13 delivery=1 attempt=21207288-8f57-4ef0-95ff-8c9c1504b930 http=429 retry_s=- first_wait_ms=1950.8 first_wave_pending_age_s=2 status=succeeded likes=0 revision=null
+account=A profile=a_limit_8 job=fbd0e41d-6a22-440a-9737-6e5f2ae7e00a delivery=1 attempt=0739373f-d70b-4705-99fe-0bfcf19f539c http=429 retry_s=- first_wait_ms=2215.3 first_wave_pending_age_s=2 status=succeeded likes=0 revision=null
+account=A profile=a_limit_9 job=855c34b6-3f59-40a4-80de-65703ab6356d delivery=1 attempt=67b11b43-9d34-4a1f-a1cd-50044d2eb672 http=429 retry_s=- first_wait_ms=2471.1 first_wave_pending_age_s=2 status=succeeded likes=0 revision=null
+account=A profile=a_limit_10 job=0c1fb592-ef14-46fa-8abd-49aaaa52d574 delivery=1 attempt=c91ba6e5-550f-41b4-b169-2c71c1514e72 http=429 retry_s=- first_wait_ms=2734.8 first_wave_pending_age_s=3 status=succeeded likes=0 revision=null
+account=A profile=a_server job=97aef5d8-b1f3-4a53-8052-acfde85b171f delivery=1 attempt=85480eba-d5cc-47f0-815d-e8d2d65244b6 http=500 retry_s=- first_wait_ms=2994.4 first_wave_pending_age_s=3 status=succeeded likes=0 revision=null
+account=A profile=a_nested job=73a0ae5c-2fe8-4714-a41f-dafa6f273d47 delivery=1 attempt=dbef593c-45b0-43e9-8dc8-b7edf73170c8 http=200 retry_s=- first_wait_ms=2996.7 first_wave_pending_age_s=3 status=succeeded likes=0 revision=11
+account=B profile=b_one job=366b91d0-ebe0-4cdf-a350-b241183ffb02 delivery=1 attempt=d901f691-278f-4666-b2dc-564840d1af9e http=200 retry_s=- first_wait_ms=2997.3 first_wave_pending_age_s=3 status=succeeded likes=120000 revision=10
+account=B profile=b_two job=0c7b894b-3d31-4a8a-8f59-3738b8b43491 delivery=1 attempt=35827f32-62fe-4f99-bb84-a1b0d9141f42 http=200 retry_s=- first_wait_ms=2994.5 first_wave_pending_age_s=3 status=succeeded likes=120000 revision=10
+account=B profile=b_three job=11c0e46b-e6df-4685-a586-f54e6c591897 delivery=1 attempt=effd3b13-e907-4818-9337-f8d932e5d6c7 http=200 retry_s=- first_wait_ms=2991.5 first_wave_pending_age_s=0 status=succeeded likes=120000 revision=10
+burst processed=15 attempts=15 valid=3 attempts_per_valid=5.00 false_successes=12 peak_pending_age_s=3 first_B_wait_ms=2997.3
 limits_cleared simulated_advance_s=61 queued=0 still_zero=12
-final deliveries=15 attempts=15 valid=3 attempts_per_valid=5.00 wrong_zeros=12 queue_remaining=0
+final deliveries=15 throttled=0 attempts=15 valid=3 attempts_per_valid=5.00 wrong_zeros=12 queue_remaining=0
 overlap first_completion revision=11 likes=0 expected_likes=121000
 overlap late_completion revision=10 likes=0 payload_likes=120000 status=succeeded
-replay job=d774a1a3-038e-4aa0-bce5-e8b1528592d6 deliveries=2 fetches=1 retry_after_s=60 simulated_advance_s=61 result=MaxAttemptsExceededException snapshot_unchanged=true
-{"tool":"phpunit","result":"passed","tests":3,"passed":3,"assertions":44,"duration_ms":7591}
+replay job=4e48c2ff-7d80-48a9-9282-5c768b1f3a1a deliveries=2 fetches=1 retry_after_s=60 simulated_advance_s=61 result=MaxAttemptsExceededException snapshot_unchanged=true
+{"tool":"phpunit","result":"passed","tests":3,"passed":3,"assertions":45,"duration_ms":7892}

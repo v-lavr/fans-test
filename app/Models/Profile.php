@@ -16,6 +16,7 @@ class Profile extends Model
     protected function casts(): array
     {
         return [
+            'retry_at' => 'immutable_datetime',
             'queued_at' => 'immutable_datetime',
             'last_attempt_at' => 'immutable_datetime',
             'last_success_at' => 'immutable_datetime',

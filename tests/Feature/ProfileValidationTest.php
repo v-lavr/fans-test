@@ -4,8 +4,12 @@ namespace Tests\Feature;
 
 use App\Models\Profile;
 use App\Profiles\Actions\RefreshProfile;
+use App\Profiles\Contracts\ProfileProviderInterface;
 use App\Profiles\Providers\ScraperProvider;
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Process;
 use RuntimeException;
 use Tests\TestCase;
@@ -31,14 +35,17 @@ class ProfileValidationTest extends TestCase
             $seq->push(json_encode($base + ['reactedCount' => $v]));
         }
         $seq->push(json_encode($base + ['error' => 'Unavailable', 'reactedCount' => 1]));
+        $seq->push(json_encode(['id' => 999, 'username' => 'madison420ivy', 'reactedCount' => 10]));
+        $seq->push(json_encode(['id' => 5140520, 'username' => 'other', 'reactedCount' => 10]));
+        $seq->push(json_encode(['username' => 'madison420ivy', 'reactedCount' => 10]));
         $action = app(RefreshProfile::class);
         $action->execute($p->id);
         $p->refresh();
         $this->assertSame(0, $p->likes);
         $this->assertTrue(property_exists($p->raw_payload->extra, 'nested'));
-        $before = $p->only('likes', 'revision', 'raw_payload', 'last_success_at', 'next_due_at');
+        $before = $p->only('external_id', 'likes', 'revision', 'raw_payload', 'last_success_at', 'next_due_at');
         $this->travel(73)->hours();
-        for ($i = 0; $i < 9; $i++) {
+        for ($i = 0; $i < 12; $i++) {
             $action->execute($p->id);
             $p->refresh();
             $this->assertSame('failed', $p->refresh_status);
@@ -71,7 +78,7 @@ class ProfileValidationTest extends TestCase
         $action->execute($profile->id);
         $this->assertSame(11, $profile->refresh()->revision);
         $this->assertSame(121000, $profile->likes);
-        $snapshot = $profile->only('likes', 'revision', 'raw_payload', 'last_success_at', 'next_due_at');
+        $snapshot = $profile->only('external_id', 'likes', 'revision', 'raw_payload', 'last_success_at', 'next_due_at');
         $this->travel(25)->hours();
         for ($i = 0; $i < 3; $i++) {
             $previous = $profile->attempt_id;
@@ -101,5 +108,37 @@ class ProfileValidationTest extends TestCase
         $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Response too large');
         $provider->fetch('sample');
+    }
+
+    public function test_unexpected_error_is_propagated_and_the_execution_lock_is_released(): void
+    {
+        $profile = Profile::create(['scope' => 'fixture', 'username' => 'error']);
+        $provider = $this->mock(ProfileProviderInterface::class);
+        $provider->shouldReceive('fetch')->once()->andThrow(new \TypeError('Unexpected type'));
+        try {
+            app(RefreshProfile::class)->execute($profile->id);
+            $this->fail('Expected the original error');
+        } catch (\TypeError $error) {
+            $this->assertSame('Unexpected type', $error->getMessage());
+        }
+        $this->assertTrue(Cache::lock('profile:fetch:'.$profile->id, 1)->get(fn (): bool => true));
+    }
+
+    public function test_query_diagnostics_do_not_include_bindings(): void
+    {
+        $profile = Profile::create(['scope' => 'fixture', 'username' => 'error']);
+        $provider = $this->mock(ProfileProviderInterface::class);
+        $provider->shouldReceive('fetch')->once()->andThrow(new QueryException(
+            'mysql', 'select ?', ['private-data'], new RuntimeException('private-data', 23000)
+        ));
+        Log::spy();
+        try {
+            app(RefreshProfile::class)->execute($profile->id);
+            $this->fail('Expected a database failure');
+        } catch (RuntimeException $error) {
+            $this->assertSame('Profile database failure (SQLSTATE 23000)', $error->getMessage());
+            $this->assertNull($error->getPrevious());
+        }
+        Log::shouldHaveReceived('error')->once()->withArgs(fn ($message, $context): bool => $context['sqlstate'] === 23000 && ! empty($context['trace']) && ! str_contains(json_encode($context), 'private-data'));
     }
 }

@@ -1,88 +1,142 @@
 --- a/app/Jobs/RefreshProfileJob.php
 +++ b/app/Jobs/RefreshProfileJob.php
-@@ -9,22 +9,19 @@
+@@ -4,109 +4,63 @@
+
+ use App\Models\Profile;
+ use App\Profiles\Actions\RefreshProfile;
+-use DateTimeInterface;
++use Illuminate\Bus\UniqueLock;
++use Illuminate\Contracts\Queue\ShouldBeUnique;
  use Illuminate\Contracts\Queue\ShouldQueue;
  use Illuminate\Foundation\Queue\Queueable;
  use Illuminate\Support\Facades\Bus;
--use Illuminate\Support\Facades\Cache;
 -use Illuminate\Support\Facades\Log;
+-use Illuminate\Support\Facades\RateLimiter;
+-use Illuminate\Support\Str;
 -use RuntimeException;
  use Throwable;
 
- class RefreshProfileJob implements ShouldBeUnique, ShouldQueue
+-class RefreshProfileJob implements ShouldQueue
++class RefreshProfileJob implements ShouldBeUnique, ShouldQueue
  {
      use Queueable;
 
--    public int $tries = 3;
+-    public int $timeout;
 +    public int $tries = 1;
 
-     public int $timeout = 35;
+-    public int $maxExceptions = 1;
++    public int $timeout = 35;
 
--    public int $uniqueFor = 300;
+-    public ?string $dispatchId = null;
 +    public int $uniqueFor = 90;
 
--    public function __construct(public int $profileId, public ?int $accountId = null) {}
+-    public function __construct(public int $profileId, public ?int $accountId = null)
 +    public function __construct(public int $profileId) {}
++
++    public function uniqueId(): string
+     {
+-        $this->timeout = config('profiles.job_timeout');
+-        $this->dispatchId = (string) Str::uuid();
+-    }
+-
+-    public function retryUntil(): DateTimeInterface
+-    {
+-        return now()->addSeconds(config('profiles.queue_expiry'));
+-    }
+-
+-    private function accountDelay(string $phase): int
+-    {
+-        $rate = max(1, (int) config('profiles.jobs_per_second'));
+-        $position = RateLimiter::increment("profiles:$phase:$this->accountId:".now()->timestamp, 2);
+-
+-        return min(60, intdiv($position - 1, $rate));
++        return (string) $this->profileId;
+     }
 
-     public function uniqueId(): string
+     public function handle(RefreshProfile $refresh): void
      {
-@@ -35,44 +32,15 @@
-     {
-         $changed = Profile::whereKey($this->profileId)->where('scope', '!=', Profile::activeScope())->where('refresh_status', 'queued')
-             ->update(['refresh_status' => 'failed', 'queued_at' => null, 'failure_summary' => 'Profile source changed']);
--        if ($changed) {
+-        $delay = $this->accountDelay('execute');
+-        if ($delay > 0) {
+-            $this->release($delay);
+-
 -            return;
 -        }
 -
--        $delay = $refresh->execute($this->profileId, $this->attempts(), $this->tries);
--        $profile = Profile::find($this->profileId, ['attempt_id', 'refresh_status']);
+-        $profile = $refresh->execute($this->profileId, $this->dispatchId);
+-        if (! $profile) {
+-            return;
+-        }
+-
+-        $retry = $profile->refresh_status === 'queued';
 -        Log::info('Profile delivery', [
--            'account' => $this->accountId ?? null, 'profile' => $this->profileId, 'job' => $this->job?->uuid(),
--            'delivery' => $this->attempts(), 'attempt_id' => $profile?->attempt_id,
--            'status' => $profile?->refresh_status, 'retry_seconds' => $delay,
+-            'account' => $this->accountId, 'profile' => $this->profileId, 'job' => $this->job?->uuid(),
+-            'delivery' => $this->attempts(), 'attempt_id' => $profile->attempt_id,
+-            'status' => $profile->refresh_status, 'reason' => $profile->failure_summary,
+-            'retry_seconds' => $retry ? $profile->retry_at->timestamp - now()->timestamp : null,
 -        ]);
--        if ($delay === 0) {
--            $this->fail(new RuntimeException('Profile refresh failed'));
--        } elseif ($delay !== null) {
--            $this->release($delay);
+-        if ($retry) {
+-            $this->release($profile->retry_at);
+-        } elseif ($profile->refresh_status === 'failed') {
+-            $this->fail(new RuntimeException($profile->failure_summary));
++        $changed = Profile::whereKey($this->profileId)->where('scope', '!=', Profile::activeScope())->where('refresh_status', 'queued')
++            ->update(['refresh_status' => 'failed', 'queued_at' => null, 'failure_summary' => 'Profile source changed']);
 +        if (! $changed) {
 +            $refresh->execute($this->profileId);
          }
      }
 
--    /** Pace new jobs per tracking account without spending worker attempts on throttling. */
--    private static function dispatchDelay(int $accountId): int
--    {
--        $key = 'profiles:slots:'.$accountId;
--        $rate = max(1, (int) config('profiles.jobs_per_second'));
--
--        return Cache::lock($key.':lock', 5)->block(2, function () use ($key, $rate) {
--            $now = now()->timestamp;
--            $slot = max($now * $rate, (int) Cache::get($key, 0));
--            $delay = intdiv($slot, $rate) - $now;
--            Cache::put($key, $slot + 1, $delay + 2);
--
--            return $delay;
--        });
--    }
--
 -    public static function request(Profile $profile, int $accountId): bool
 +    public static function request(Profile $profile): bool
      {
-         // Reserve first: a rejected unique dispatch must never leave a false queued status.
 -        $job = new self($profile->id, $accountId);
+-        // Only one caller can change an eligible row to queued.
+-        $reserved = Profile::due()->whereKey($profile->id)->where(function ($query) {
+-            $query->whereNull('refresh_status')->orWhereNotIn('refresh_status', ['queued', 'running']);
+-        })->update([
+-            'refresh_status' => 'queued', 'queued_at' => now(), 'retry_at' => null,
+-            'dispatch_id' => $job->dispatchId, 'fetch_attempts' => 0,
+-        ]);
+-        if (! $reserved) {
++        // Reserve first: a rejected unique dispatch must never leave a false queued status.
 +        $job = new self($profile->id);
-         $lock = app(UniqueLock::class);
-         if (! $lock->acquire($job)) {
++        $lock = app(UniqueLock::class);
++        if (! $lock->acquire($job)) {
              return false;
-@@ -86,10 +54,6 @@
+         }
++        try {
++            $reserved = Profile::due()->whereKey($profile->id)->where(function ($q) {
++                $q->whereNull('refresh_status')->orWhereNotIn('refresh_status', ['queued', 'running']);
++            })->update(['refresh_status' => 'queued', 'queued_at' => now()]);
++            if (! $reserved) {
++                $lock->release($job);
 
-                 return false;
-             }
--            $delay = self::dispatchDelay($accountId);
+-        try {
+-            // Spread bursts before they enter Redis. Recheck at execution after downtime and retries.
+-            $delay = $job->accountDelay('dispatch');
 -            if ($delay > 0) {
 -                $job->delay($delay);
--            }
++                return false;
+             }
              Bus::dispatch($job);
-         } catch (Throwable $e) {
-             $lock->release($job);
+-        } catch (Throwable $error) {
+-            $job->failed($error);
+-            throw $error;
++        } catch (Throwable $e) {
++            $lock->release($job);
++            Profile::whereKey($profile->id)->where('refresh_status', 'queued')->update(['refresh_status' => 'failed', 'queued_at' => null, 'failure_summary' => 'Dispatch failed']);
++            throw $e;
+         }
+
+         return true;
+     }
+-
+-    public function failed(?Throwable $error): void
+-    {
+-        Profile::whereKey($this->profileId)->where('dispatch_id', $this->dispatchId)
+-            ->whereIn('refresh_status', ['queued', 'running'])
+-            ->update([
+-                'refresh_status' => 'failed', 'queued_at' => null, 'retry_at' => now()->addHour(),
+-                'failure_summary' => 'Delivery failed', 'dispatch_id' => null,
+-            ]);
+-    }
+ }

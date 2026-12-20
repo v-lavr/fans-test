@@ -6,84 +6,118 @@ use App\Models\Profile;
 use App\Profiles\Contracts\ProfileProviderInterface;
 use App\Profiles\ProfileResponseNormalizer;
 use Illuminate\Database\QueryException;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Process\Exceptions\ProcessTimedOutException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
-use Throwable;
+use RuntimeException;
 use UnexpectedValueException;
 
 final class RefreshProfile
 {
-    public const EXPIRY_SECONDS = 90;
-
     public function __construct(private ProfileProviderInterface $provider, private ProfileResponseNormalizer $normalizer) {}
 
-    /** Returns the retry delay, zero on terminal failure, or null on success or a skipped delivery. */
-    public function execute(int $id, int $attempt = 1, int $limit = 1): ?int
+    public function execute(int $id, ?string $dispatchId = null): ?Profile
     {
-        $delay = null;
-        Cache::lock('profile:fetch:'.$id, 50)->get(function () use ($id, $attempt, $limit, &$delay) {
-            $profile = $this->reserve($id);
-            if (! $profile) {
-                return;
-            }
-            try {
-                $data = $this->provider->fetch($profile->username);
-                $normalized = $this->normalizer->normalize($data);
-                $this->accept($profile, $data, $normalized['likes'], $normalized['revision']);
-            } catch (Throwable $error) {
-                $retry = $attempt < $limit ? $this->retryDelay($error, $attempt) : 0;
-                if ($this->fail($profile, $error, $retry)) {
-                    $delay = $retry;
-                }
-                if ($error instanceof QueryException || $error instanceof \Error) {
-                    throw new \RuntimeException('Profile processing failed.');
-                }
-            }
-        });
+        $lock = Cache::lock('profile:fetch:'.$id, config('profiles.lock_seconds'));
+        if (! $lock->get()) {
+            return null;
+        }
 
-        return $delay;
+        try {
+            $profile = $this->reserve($id, $dispatchId);
+            if (! $profile || $profile->refresh_status !== 'running') {
+                return $profile;
+            }
+
+            return $this->fetch($profile);
+        } catch (QueryException $error) {
+            // QueryException messages include SQL bindings, which can contain the entire profile.
+            Log::error('Profile database failure', [
+                'profile' => $id, 'sqlstate' => $error->getCode(), 'driver_code' => $error->errorInfo[1] ?? null,
+                'trace' => array_map(static fn (array $frame): string => ($frame['file'] ?? '').':'.($frame['line'] ?? ''), $error->getTrace()),
+            ]);
+            throw new RuntimeException('Profile database failure (SQLSTATE '.$error->getCode().')');
+        } finally {
+            $lock->release();
+        }
     }
 
-    private function retryDelay(Throwable $error, int $attempt): int
+    private function fetch(Profile $profile): ?Profile
     {
-        $status = $error->getCode();
+        try {
+            $data = $this->provider->fetch($profile->username);
+            $normalized = $this->normalizer->normalize($data);
 
-        return match (true) {
-            $status === 429 => random_int(10, 25) * $attempt,
-            $error instanceof ProcessTimedOutException, $status === 408 => 10 * $attempt,
-            in_array($status, [500, 502, 503, 504], true) => 5 * (2 ** ($attempt - 1)),
-            default => 0,
-        };
+            return $this->accept($profile, $data, $normalized['likes'], $normalized['revision']);
+        } catch (ProcessTimedOutException|ConnectionException $error) {
+            $reason = $error instanceof ConnectionException ? 'Network error' : 'Fetch timed out';
+
+            return $this->fail($profile, $reason, 10 * $profile->fetch_attempts);
+        } catch (UnexpectedValueException $error) {
+            return $this->fail($profile, 'Invalid profile');
+        } catch (RuntimeException $error) {
+            if ($error instanceof QueryException || $error->getCode() < 400 || $error->getCode() > 599) {
+                throw $error;
+            }
+
+            return $this->httpFailure($profile, $error->getCode());
+        }
     }
 
-    private function reserve(int $id): ?Profile
+    private function reserve(int $id, ?string $dispatchId): ?Profile
     {
-        return DB::transaction(function () use ($id) {
-            $profile = Profile::due()->lockForUpdate()->find($id);
-            if (! $profile) {
+        return DB::transaction(function () use ($id, $dispatchId) {
+            $profile = Profile::lockForUpdate()->find($id);
+            if (! $profile || $profile->dispatch_id !== $dispatchId) {
                 return null;
             }
-            $profile->forceFill(['attempt_id' => (string) Str::uuid(), 'last_attempt_at' => now(), 'refresh_status' => 'running', 'queued_at' => null])->save();
+            if ($profile->scope !== Profile::activeScope()) {
+                if ($dispatchId && $profile->refresh_status === 'queued') {
+                    $profile->forceFill(['refresh_status' => 'failed', 'failure_summary' => 'Profile source changed',
+                        'dispatch_id' => null, 'queued_at' => null, 'retry_at' => now()])->save();
+                }
+
+                return null;
+            }
+            if (! $profile->isDue()) {
+                return null;
+            }
+            if ($dispatchId && $profile->retry_at?->isFuture()) {
+                return $profile;
+            }
+            $attempt = $dispatchId ? $profile->fetch_attempts + 1 : 1;
+            if ($attempt > config('profiles.fetch_attempts')) {
+                return null;
+            }
+            $profile->forceFill([
+                'attempt_id' => (string) Str::uuid(), 'fetch_attempts' => $attempt, 'last_attempt_at' => now(),
+                'refresh_status' => 'running', 'queued_at' => null, 'retry_at' => null,
+            ])->save();
 
             return $profile;
         });
     }
 
-    private function accept(Profile $profile, object $data, int $likes, ?int $revision): void
+    private function accept(Profile $profile, object $data, int $likes, ?int $revision): ?Profile
     {
-        DB::transaction(function () use ($profile, $data, $likes, $revision) {
+        return DB::transaction(function () use ($profile, $data, $likes, $revision) {
             $current = Profile::lockForUpdate()->findOrFail($profile->id);
             if ($current->attempt_id !== $profile->attempt_id || $current->refresh_status !== 'running'
                 || $current->scope !== $profile->scope || $current->username !== $profile->username
-                || $current->last_attempt_at->addSeconds(self::EXPIRY_SECONDS)->lt(now())) {
-                return;
+                || $current->last_attempt_at->addSeconds(config('profiles.running_expiry'))->lt(now())) {
+                return null;
             }
 
+            if (! is_int($data->id ?? null) || $data->id <= 0
+                || ! is_string($data->username ?? null) || strtolower($data->username) !== $current->username
+                || ($current->external_id !== null && $current->external_id !== $data->id)) {
+                return $this->fail($current, 'Profile identity mismatch');
+            }
             if ($current->revision !== null && ($revision === null || $revision <= $current->revision)) {
-                throw new UnexpectedValueException('Missing or stale revision');
+                return $this->fail($current, 'Missing or stale revision');
             }
 
             $time = now()->toImmutable();
@@ -94,32 +128,50 @@ final class RefreshProfile
                 'raw_payload' => $data,
                 'revision' => $revision,
                 'refresh_status' => 'succeeded',
+                'dispatch_id' => null,
                 'failure_summary' => null,
                 'last_success_at' => $time,
                 'next_due_at' => $time->addHours(Profile::intervalHours($likes)),
             ])->save();
+
+            return $current;
         });
     }
 
-    private function fail(Profile $profile, Throwable $error, int $retry): bool
+    private function httpFailure(Profile $profile, int $status): ?Profile
     {
-        $reason = match (true) {
-            $error instanceof ProcessTimedOutException => 'Fetch timed out',
-            $error instanceof UnexpectedValueException => $error->getMessage() === 'Missing or stale revision' ? 'Missing or stale revision' : 'Invalid profile',
-            $error instanceof \LogicException => 'Provider unavailable',
-            is_int($error->getCode()) && $error->getCode() >= 400 && $error->getCode() < 600 => 'HTTP '.$error->getCode(),
-            default => 'Refresh failed',
+        $attempt = $profile->fetch_attempts;
+        $delay = match ($status) {
+            429 => random_int(10, 25) * $attempt,
+            408 => 10 * $attempt,
+            500, 502, 503, 504 => 5 * (2 ** ($attempt - 1)),
+            default => 0,
         };
+
+        return $this->fail($profile, 'HTTP '.$status, $delay, $status);
+    }
+
+    private function fail(Profile $profile, string $reason, int $delay = 0, ?int $status = null): ?Profile
+    {
+        $retry = $delay && $profile->dispatch_id && $profile->fetch_attempts < config('profiles.fetch_attempts');
+        $retryAt = match (true) {
+            $retry => now()->addSeconds($delay),
+            $status === 403 => now()->addDay(),
+            $status >= 400 && $status < 500 && ! $delay => null,
+            default => now()->addHour(),
+        };
+        $changes = [
+            'refresh_status' => $retry ? 'queued' : 'failed',
+            'queued_at' => $retry ? now() : null,
+            'dispatch_id' => $retry ? $profile->dispatch_id : null,
+            'retry_at' => $retryAt,
+            'failure_summary' => $reason,
+        ];
         $updated = Profile::whereKey($profile->id)
             ->where('attempt_id', $profile->attempt_id)
             ->where('refresh_status', 'running')
-            ->update([
-                'refresh_status' => $retry ? 'queued' : 'failed',
-                'queued_at' => $retry ? now() : null,
-                'failure_summary' => $reason,
-            ]);
-        Log::warning('Profile refresh failed', ['profile' => $profile->id, 'scope' => $profile->scope, 'attempt_id' => $profile->attempt_id, 'reason' => $reason, 'retry_seconds' => $retry]);
+            ->update($changes);
 
-        return $updated === 1;
+        return $updated ? $profile->forceFill($changes) : null;
     }
 }

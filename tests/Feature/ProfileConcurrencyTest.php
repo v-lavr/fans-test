@@ -40,7 +40,7 @@ class ProfileConcurrencyTest extends TestCase
             return (object) ['id' => 5140520, 'username' => 'madison420ivy', 'reactedCount' => 123000];
         }, function () use ($other) {
             $other->update(['attempt_id' => (string) Str::uuid(), 'likes' => 124000, 'refresh_status' => 'succeeded', 'failure_summary' => null]);
-            throw new \RuntimeException('Late failure');
+            throw new \RuntimeException('Late failure', 500);
         });
         $action->execute($p->id);
         $this->assertSame(121000, $p->refresh()->likes);
