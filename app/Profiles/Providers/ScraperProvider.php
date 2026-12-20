@@ -10,8 +10,13 @@ final class ScraperProvider implements ProfileProviderInterface
 {
     public function fetch(string $username): object
     {
+        $maxBytes = config('profiles.max_response_bytes');
+        if (! is_int($maxBytes) || $maxBytes < 1) {
+            throw new RuntimeException('Invalid profile response size limit');
+        }
+
         $result = Process::timeout(25)->run([
-            'node', resource_path('js/fetch-profile.cjs'), $username,
+            'node', resource_path('js/fetch-profile.cjs'), $username, (string) $maxBytes,
         ]);
 
         if ($result->failed()) {
@@ -24,7 +29,7 @@ final class ScraperProvider implements ProfileProviderInterface
         }
 
         $payload = $result->output();
-        if (strlen($payload) > 1048576) {
+        if (strlen($payload) > $maxBytes) {
             throw new RuntimeException('Response too large');
         }
 

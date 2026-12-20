@@ -6,6 +6,7 @@ use App\Models\Profile;
 use App\Profiles\Contracts\ProfileProviderInterface;
 use App\Profiles\ProfileResponseNormalizer;
 use Illuminate\Database\QueryException;
+use Illuminate\Process\Exceptions\ProcessTimedOutException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -19,9 +20,11 @@ final class RefreshProfile
 
     public function __construct(private ProfileProviderInterface $provider, private ProfileResponseNormalizer $normalizer) {}
 
-    public function execute(int $id): void
+    /** Returns the retry delay, zero on terminal failure, or null on success or a skipped delivery. */
+    public function execute(int $id, int $attempt = 1, int $limit = 1): ?int
     {
-        Cache::lock('profile:fetch:'.$id, 50)->get(function () use ($id) {
+        $delay = null;
+        Cache::lock('profile:fetch:'.$id, 50)->get(function () use ($id, $attempt, $limit, &$delay) {
             $profile = $this->reserve($id);
             if (! $profile) {
                 return;
@@ -31,12 +34,29 @@ final class RefreshProfile
                 $normalized = $this->normalizer->normalize($data);
                 $this->accept($profile, $data, $normalized['likes'], $normalized['revision']);
             } catch (Throwable $error) {
-                $this->fail($profile, $error);
+                $retry = $attempt < $limit ? $this->retryDelay($error, $attempt) : 0;
+                if ($this->fail($profile, $error, $retry)) {
+                    $delay = $retry;
+                }
                 if ($error instanceof QueryException || $error instanceof \Error) {
                     throw new \RuntimeException('Profile processing failed.');
                 }
             }
         });
+
+        return $delay;
+    }
+
+    private function retryDelay(Throwable $error, int $attempt): int
+    {
+        $status = $error->getCode();
+
+        return match (true) {
+            $status === 429 => random_int(10, 25) * $attempt,
+            $error instanceof ProcessTimedOutException, $status === 408 => 10 * $attempt,
+            in_array($status, [500, 502, 503, 504], true) => 5 * (2 ** ($attempt - 1)),
+            default => 0,
+        };
     }
 
     private function reserve(int $id): ?Profile
@@ -63,9 +83,7 @@ final class RefreshProfile
             }
 
             if ($current->revision !== null && ($revision === null || $revision <= $current->revision)) {
-                $current->forceFill(['refresh_status' => 'failed', 'failure_summary' => 'Missing or stale revision'])->save();
-
-                return;
+                throw new UnexpectedValueException('Missing or stale revision');
             }
 
             $time = now()->toImmutable();
@@ -83,18 +101,25 @@ final class RefreshProfile
         });
     }
 
-    private function fail(Profile $profile, Throwable $error): void
+    private function fail(Profile $profile, Throwable $error, int $retry): bool
     {
         $reason = match (true) {
-            $error instanceof UnexpectedValueException => 'Invalid profile',
+            $error instanceof ProcessTimedOutException => 'Fetch timed out',
+            $error instanceof UnexpectedValueException => $error->getMessage() === 'Missing or stale revision' ? 'Missing or stale revision' : 'Invalid profile',
             $error instanceof \LogicException => 'Provider unavailable',
             is_int($error->getCode()) && $error->getCode() >= 400 && $error->getCode() < 600 => 'HTTP '.$error->getCode(),
             default => 'Refresh failed',
         };
-        Profile::whereKey($profile->id)
+        $updated = Profile::whereKey($profile->id)
             ->where('attempt_id', $profile->attempt_id)
             ->where('refresh_status', 'running')
-            ->update(['refresh_status' => 'failed', 'failure_summary' => $reason]);
-        Log::warning('Profile refresh failed', ['profile' => $profile->id, 'scope' => $profile->scope, 'attempt_id' => $profile->attempt_id, 'reason' => $reason]);
+            ->update([
+                'refresh_status' => $retry ? 'queued' : 'failed',
+                'queued_at' => $retry ? now() : null,
+                'failure_summary' => $reason,
+            ]);
+        Log::warning('Profile refresh failed', ['profile' => $profile->id, 'scope' => $profile->scope, 'attempt_id' => $profile->attempt_id, 'reason' => $reason, 'retry_seconds' => $retry]);
+
+        return $updated === 1;
     }
 }

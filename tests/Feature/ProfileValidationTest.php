@@ -4,8 +4,10 @@ namespace Tests\Feature;
 
 use App\Models\Profile;
 use App\Profiles\Actions\RefreshProfile;
+use App\Profiles\Providers\ScraperProvider;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Process;
+use RuntimeException;
 use Tests\TestCase;
 
 class ProfileValidationTest extends TestCase
@@ -84,5 +86,20 @@ class ProfileValidationTest extends TestCase
         $this->assertSame('succeeded', $profile->refresh_status);
         $this->assertNull($profile->failure_summary);
         $this->assertTrue($responses->isEmpty());
+    }
+
+    public function test_scraper_enforces_the_configured_byte_limit(): void
+    {
+        $payload = '{"id":1}';
+        $limit = strlen(Process::result($payload)->output());
+        config(['profiles.max_response_bytes' => $limit]);
+        Process::fake(['*' => Process::sequence([$payload, '{"id":12}'])]);
+        $provider = app(ScraperProvider::class);
+        $this->assertSame(1, $provider->fetch('sample')->id);
+        Process::assertRan(['node', resource_path('js/fetch-profile.cjs'), 'sample', (string) $limit]);
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('Response too large');
+        $provider->fetch('sample');
     }
 }

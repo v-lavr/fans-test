@@ -1,8 +1,7 @@
 # FansAPI architecture
 
-**Status** — P1 design and partial implementation. The fixture path has been
-verified with Horizon. The planned scraper dependency is absent and direct HTTP
-returned 400. See [verification](README.md) for the observed results.
+See [the incident comparison](README.md#queue-comparison) for measured
+local results with a single Redis worker and synthetic upstream responses.
 
 An operator tracks a public OnlyFans username, retrieves its complete public profile
 without OnlyFans login or a paid service, and inspects the last accepted snapshot. Multiple
@@ -48,7 +47,7 @@ lifetime. No database transaction stays open during a network call.
 | Scheduler | Scan tracked profiles in batches of 100 once per minute |
 | Redis | Store queued jobs, dispatch uniqueness keys and execution locks |
 | Horizon | Run and supervise the local worker |
-| RefreshProfileJob | Carry the profile row ID and delegate execution to the action |
+| RefreshProfileJob | Carry profile and account IDs, pace dispatch and release retryable jobs |
 | RefreshProfile | Coordinate eligibility, locking, retrieval, validation and conditional persistence |
 | Container and config/profiles.php | Select one registered implementation at worker runtime |
 | MySQL 8 InnoDB and Eloquent | Store shared profiles, user links, schedule and ordering state |
@@ -105,7 +104,7 @@ client objects, credentials and response bodies out of queue payloads.
 
 | PROFILE_PROVIDER | Adapter | Intended behavior |
 |---|---|---|
-| scraper (default) | ScraperProvider | Primary live source selected for P1, [imperatrona/onlyfans-scraper](https://github.com/imperatrona/onlyfans-scraper). Laravel integration remains unverified. |
+| scraper (default) | ScraperProvider | Primary live source selected for P1, [imperatrona/onlyfans-scraper](https://github.com/imperatrona/onlyfans-scraper). |
 | playwright | PlaywrightProvider | Explicit unavailable error. No browser launch. |
 | fixture | FixtureProvider | Read a local sample in a separate data scope. |
 
@@ -192,6 +191,16 @@ Every minute the existing scheduler conditionally marks running attempts older
 than 90 seconds failed. Preserve last valid data and timestamps. Do not redispatch
 the expired row during the same pass. No additional service is required.
 
+## Queue recovery
+
+A shared profile remains the unit of uniqueness. The requesting user owns the
+dispatch slot, or the lowest linked user ID for a scheduler scan. Cache locks
+serialize each account’s slot counter. Excess jobs enter Redis with a delay.
+The job permits three deliveries. HTTP 429 uses jitter, transient server errors
+use exponential backoff and fetch timeouts use increasing delays. Permanent
+errors fail immediately. A terminal failure pauses automatic dispatch for an
+hour. The original snapshot and its due time survive failed attempts.
+
 ## Operator experience
 
 - `php artisan profiles:fetch madison420ivy --user=alice@example.test` tracks and requests work.
@@ -217,17 +226,14 @@ contact OnlyFans or download media. The local dashboard is optional in Goal.md a
 | Assessment area | P1 coverage | Remaining evidence for the full assignment |
 |---|---|---|
 | Data retrieval (70%) | Complete public snapshot, manual live verification, shared scheduled refresh | Demonstrate a real fetch and compare all fields with that same response. Measure elapsed time and process-tree memory. |
-| Queue recovery (15%) | Unique dispatch, execution lock, guarded writes and bounded timeouts | Later demonstrate bounded retries, account fairness, recovery and replay after commit. |
-| Operational evidence (15%) | Safe failure reporting, focused tests and setup guide | Later compare identical workloads, verify stored data and document incident response and scaling limits. |
+| Queue recovery (15%) | Unique dispatch, execution lock, guarded writes and bounded timeouts | Verify sustained overload and real worker termination. |
+| Operational evidence (15%) | Safe failure reporting, focused tests and setup guide | Document production response and scaling limits. |
 
 Keep P1 automated tests focused on failed or malformed responses, valid zero,
 duplicates, older results arriving last and scheduling boundaries. Verify the page
 and live retrieval manually. A completed job alone never proves a successful refresh.
 
-The later incident exercise still needs the broken handler recorded before its fix,
-end-to-end incident playback, attempt and failure history, and before/after
-metrics. Shared jobs currently carry only a profile ID. User attribution for the
-later fairness demonstration remains a separate decision. The 50 million jobs/day
+The 50 million jobs/day
 scenario is a planning question. A local run cannot establish that capacity.
 
 See the [P1 specification](specs/001-refresh-public-profiles/spec.md),

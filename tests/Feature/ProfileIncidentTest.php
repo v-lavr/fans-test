@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\Profile;
 use App\Models\User;
+use App\Profiles\Actions\RefreshProfile;
 use App\Profiles\Actions\TrackProfile;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Queue\Events\JobProcessed;
@@ -20,7 +21,7 @@ class ProfileIncidentTest extends TestCase
     {
         $this->freezeSecond();
         $queue = 'incident-'.uniqid();
-        config(['profiles.provider' => 'scraper', 'queue.default' => 'redis', 'queue.connections.redis.queue' => $queue]);
+        config(['profiles.jobs_per_second' => 10, 'profiles.provider' => 'scraper', 'queue.default' => 'redis', 'queue.connections.redis.queue' => $queue]);
         $redis = Queue::connection('redis');
         $fixtures = json_decode(file_get_contents(base_path('tests/Fixtures/incident.json')), true, 512, JSON_THROW_ON_ERROR);
         [$alice, $bob] = User::factory()->count(2)->create();
@@ -75,17 +76,56 @@ class ProfileIncidentTest extends TestCase
                 fwrite(STDERR, $report);
             }
             $this->assertSame(6, $completed);
-            $this->assertSame(0, $redis->size($queue));
             $this->assertSame([
                 'a_old' => ['succeeded', 120000, 10, true],
                 'a_nested' => ['succeeded', 121000, 11, true],
-                'a_limit1' => ['failed', 120000, 10, false],
-                'a_limit2' => ['failed', 120000, 10, false],
-                'a_server' => ['failed', 120000, 10, false],
+                'a_limit1' => ['queued', 120000, 10, false],
+                'a_limit2' => ['queued', 120000, 10, false],
+                'a_server' => ['queued', 120000, 10, false],
                 'b_ok' => ['succeeded', 121000, 11, true],
             ], $observed);
+            foreach ([2, 3] as $attempt) {
+                $this->assertSame(3, $redis->delayedSize($queue));
+                $this->assertSame(3 * $attempt, $completed);
+                $this->travel(61)->seconds();
+                $this->artisan('profiles:schedule')->assertSuccessful();
+                $this->assertSame(3, $redis->size($queue));
+                $this->artisan('queue:work', ['connection' => 'redis', '--queue' => $queue, '--stop-when-empty' => true, '--sleep' => 0])->assertSuccessful();
+            }
+            $this->assertSame(12, $completed);
+            $this->assertSame(3, Profile::where('refresh_status', 'failed')->where('likes', 120000)->count());
+            $this->travel(2)->minutes();
+            $this->artisan('profiles:schedule')->assertSuccessful();
+            $this->assertSame(0, $redis->size($queue));
+            $this->travel(1)->hour();
+            $this->artisan('profiles:schedule')->assertSuccessful();
+            $this->assertSame(3, $redis->size($queue));
+            $this->assertSame(3, Profile::where('refresh_status', 'queued')->count());
         } finally {
             $redis->clear($queue);
         }
+    }
+
+    public function test_retry_delays_and_permanent_failures(): void
+    {
+        config(['profiles.provider' => 'scraper']);
+        $profile = Profile::create(['scope' => 'live', 'username' => 'policy']);
+        $responses = Process::sequence();
+        foreach ([429, 429, 500, 503, 408, 408, 404, 403, 429] as $status) {
+            $responses->push(Process::result(errorOutput: (string) $status, exitCode: 1));
+        }
+        Process::fake(['*' => $responses]);
+        $action = app(RefreshProfile::class);
+        foreach ([1, 2] as $attempt) {
+            $delay = $action->execute($profile->id, $attempt, 3);
+            $this->assertGreaterThanOrEqual(10 * $attempt, $delay);
+            $this->assertLessThanOrEqual(25 * $attempt, $delay);
+        }
+        foreach ([[1, 5], [2, 10], [1, 10], [2, 20], [1, 0], [1, 0], [3, 0]] as [$attempt, $seconds]) {
+            $this->assertSame($seconds, $action->execute($profile->id, $attempt, 3));
+            $this->assertSame($seconds ? 'queued' : 'failed', $profile->refresh()->refresh_status);
+            $this->assertNull($profile->last_success_at);
+        }
+        $this->assertTrue($responses->isEmpty());
     }
 }

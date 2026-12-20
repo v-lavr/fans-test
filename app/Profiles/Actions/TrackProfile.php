@@ -20,6 +20,6 @@ final class TrackProfile
             return 'Fresh';
         }
 
-        return RefreshProfileJob::request($p) ? 'Queued' : 'Already pending';
+        return RefreshProfileJob::request($p, $user->id) ? 'Queued' : 'Already pending';
     }
 }

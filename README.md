@@ -4,18 +4,17 @@ Laravel 13 tracks public profiles for local users. Each profile has one shared
 schedule and one accepted snapshot per source scope. The operator UI uses Blade.
 No frontend build is required.
 
-**Live acceptance is open.** The default scraper is a direct anonymous HTTP
-adapter. It returned HTTP 400 during verification. The planned imperatrona
-integration is absent. Playwright is an explicit placeholder. The fixture
-path works independently and is never a fallback for live work.
+The live scraper runs @imperatrona/onlyfans-scraper in a Node.js process.
+Playwright remains a placeholder. The fixture provider uses its own scope.
 
 ## Local setup
 
-Use PHP 8.4 with pdo_mysql, pcntl, posix and curl, Composer and Docker Compose.
+Use PHP 8.4 with pdo_mysql, pcntl, posix and curl, Composer, Node.js with npm and Docker Compose.
 From a fresh checkout run the following. Preserve any existing .env.
 
 ```sh
 composer install
+npm ci --omit=dev
 cp -n .env.example .env
 php artisan key:generate
 ```
@@ -84,7 +83,7 @@ use a separate prefix and logical databases 12 and 13. Run the suite serially.
 
 Local observations on 2026-12-20:
 
-- PHPUnit passed 5 tests and 58 assertions, including the existing health check.
+- PHPUnit passed 11 tests and 146 assertions, including the existing health check.
   Coverage includes invalid responses, failed requests, valid zero, the 100000
   boundary, deduplication, stale snapshot and status writes, and running expiry.
   Ordering uses a controlled second MySQL connection, not a destructive worker crash.
@@ -92,7 +91,7 @@ Local observations on 2026-12-20:
   one profile and one matching full JSON snapshot.
   The repeat run recorded 49.67 ms for the job. Checked sign-in, ownership, direct
   link denial, invalid input, pending and fresh submissions, detail view and logout.
-- Separate direct live fetch, one PHP worker sample: HTTP 400, failed, no accepted
+- Historical direct HTTP attempt before the Node adapter, one PHP worker sample: HTTP 400, failed, no accepted
   snapshot. Job 525.51 ms, process wall time 0.81 s, peak RSS 61,652,992 bytes.
   These measure a failed request. No successful live performance claim is made.
 - A separate clean Chrome page check returned HTTP 200, 87 fields, target ID
@@ -108,110 +107,99 @@ higher revision. Unversioned live profiles keep revision null.
 A successful update is due again after 24 hours above 100000 likes or 72 hours
 otherwise. The minute scheduler expires running attempts older than 90 seconds.
 The single local worker uses a 25 s HTTP deadline, 35 s job timeout, 40 s supervisor
-timeout, 50 s lease and 60 s retry_after. Each job attempts once. Failed due profiles
-can be selected on the next scan. Keep automatic scheduling off for unavailable live
-sources. P1 does not implement incident replay, account fairness or retry policy.
+timeout, 50 s lease and 60 s retry_after. The job has three total deliveries.
+Redis retains a released job until its delay expires. A delivery after a committed
+write skips fresh data. The scheduler waits one hour after terminal failure
+before a new scheduled cycle. Manual requests may start one earlier.
 
-See [architecture](architecture.md) and the [P1 specification](specs/001-refresh-public-profiles/spec.md).
+| Failure | First retry | Second retry |
+|---|---:|---:|
+| HTTP 429 without Retry-After | random 10–25 s | random 20–50 s in 2 s increments |
+| HTTP 500, 502, 503, 504 | 5 s | 10 s |
+| Fetch process timeout or HTTP 408 | 10 s | 20 s |
+| Invalid data, permanent 4xx, other unclassified failures | none | none |
+
+Each account gets up to PROFILE_JOBS_PER_SECOND new dispatch slots per
+calendar second (default 3). Redis serializes slot assignment. Excess jobs
+enter the delayed queue and leave other accounts eligible. A manual request
+uses its initiator. Scheduled work uses the lowest linked user ID. One shared
+profile still gets one job. This is burst pacing, with no guaranteed share
+under sustained overload. Retries follow their own backoff. After deployment
+reload configuration and restart long-lived workers.
 
 ## Reproduce the incident
 
-Run from the project root after local setup. Start MySQL and Redis with
-`docker compose up -d` and run `php artisan config:clear`. Use a disposable
-`fansapi_test` database because PHPUnit refreshes its schema. The test uses
-Redis DB 12 with a unique queue. It runs the worker in the PHPUnit process
-and mocks the Node process using `tests/Fixtures/incident.json`. No Horizon,
-scheduler, login or external requests are needed.
+Run from the project root after setup. Run tests serially with disposable
+fansapi_test (schema rebuilt) and Redis DBs 12 and 13. Clear cached config
+with `php artisan config:clear`. PHPUnit runs the Laravel worker in process.
+Node responses are local fixtures. No live request or Horizon is needed.
 
-### 1. Reproduce the broken handler
-
-On macOS or Linux, load a patched copy of RefreshProfile for one test process.
-The patch models the specified bug and leaves the application files intact.
+### Data regression
 
 ```sh
-tmp=$(mktemp -d) &&
-patch -s -o "$tmp/RefreshProfile.php" app/Profiles/Actions/RefreshProfile.php < evidence/incident.patch &&
-INCIDENT_REPORT=1 php -d auto_prepend_file="$tmp/RefreshProfile.php" vendor/bin/phpunit tests/Feature/ProfileIncidentTest.php
+sh tests/Incident/broken.sh tests/Feature/ProfileIncidentTest.php
 ```
 
-Expect one assertion failure (exit 1). Check that a_nested stores 0 instead of
-121000 and the 429 and 500 rows show succeeded with 0. A setup error or a
-patch failure does not reproduce the incident.
-
-### 2. Repeat against the current handler
+Expect exit 1 with an assertion diff for a_nested, the rate limits and the
+server error. The shell helper patches temporary copies of the action and
+job for this PHP process only. The old handler reads top-level likes, falls
+back to zero and advances last_success_at even on errors.
 
 ```sh
 INCIDENT_REPORT=1 vendor/bin/phpunit tests/Feature/ProfileIncidentTest.php
 ```
 
-Expect exit 0. The worker processes six FIFO jobs for two accounts. Each
-profile starts with 120000 likes. Account A submits the old format, the
-nested format, two 429s without Retry-After and an empty 500. Account B
-submits one valid nested response. The test reads MySQL after each job.
-`success_advanced=1` means last_success_at moved forward.
+Expect exit 0. Compare the first six deliveries [before](evidence/before.txt)
+and [after](evidence/after.txt). The fixed test then exhausts the retries,
+checks the scheduler cooldown and verifies that the next cycle can start.
 
-| Observed metric | [Broken](evidence/before.txt) | [Current](evidence/after.txt) |
-|---|---:|---:|
-| Jobs processed | 6 | 6 |
-| Valid refreshes | 1 | 3 |
-| Fetch attempts per valid refresh | 6 | 2 |
-| Incorrect zero writes | 5 | 0 |
-| Maximum pending age (simulated seconds) | 5 | 5 |
-
-The broken handler defaults missing top-level likes to zero and advances the
-success timestamp even on errors. The current handler accepts nested likes
-and preserves 120000, revision 10 and the previous success time on errors.
-The clock advances one simulated second per job. B still waits behind A.
-This test covers data integrity. It does not measure real latency or
-demonstrate retries, recovery from rate limits, fairness or a worker crash.
-
-### 3. Broken queue baseline
-
-Use the disposable MySQL database and Redis setup above. Run separately from
-other tests because DatabaseMigrations rebuilds fansapi_test. From the project root:
+### Queue comparison
 
 ```sh
-tmp=$(mktemp -d) &&
-patch -s -o "$tmp/RefreshProfile.php" app/Profiles/Actions/RefreshProfile.php < evidence/incident.patch &&
-php -d auto_prepend_file="$tmp/RefreshProfile.php" vendor/bin/phpunit tests/Incident/BrokenQueueIncidentTest.php
+sh tests/Incident/broken.sh
+vendor/bin/phpunit tests/Incident/QueueIncidentTest.php
 ```
 
-These three diagnostic tests pass when the defects are observed. They are
-outside the default suite. The temporary handler is the same as in step 1.
-The [recorded run](evidence/broken-queue.txt) contains individual job and
-attempt IDs, HTTP outcomes, wait times and values read back from MySQL.
+Both runs should pass. The first asserts the defects and the second asserts
+recovery. They share the same test, MySQL, one Redis worker and input order.
+Each profile starts with 120000 likes. A sends ten 429s without Retry-After
+(250 ms latency each), one empty 500 and one nested 200. B sends three valid
+old-format 200s behind A. The test stops after 15 deliveries, switches the
+fixture to a valid revision 11, advances Laravel time 61 s, scans the schedule
+and drains the released jobs. The replay and ordering probes are separate.
 
-One Laravel worker drains a private Redis FIFO queue. A submits ten 429s
-without Retry-After (250 ms of simulated upstream latency each), one empty
-500 and one nested 200. B submits three valid old-format 200s behind A.
-All rows start at 120000 likes. The delay models slow upstream responses,
-not a retry or a production latency estimate. Only the Node call is faked.
+| Metric | [Broken](evidence/broken-queue.txt) | [Fixed](evidence/fixed-queue.txt) |
+|---|---:|---:|
+| Valid refreshes after first 15 deliveries | 3 | 4 |
+| Wrong zero writes | 12 | 0 |
+| First B wait | 3100.4 ms | 925.7 ms |
+| Peak oldest pending age during initial burst | 3 s | 3 s |
+| Jobs awaiting retry when limits clear | 0 | 11 |
+| Total fetch attempts including recovery | 15 | 26 |
+| Final valid refreshes A / B | 0 / 3 | 12 / 3 |
+| Fetch attempts per valid refresh | 5.00 | 1.73 |
+| Remaining jobs | 0 | 0 |
 
-| Burst metric | Broken |
-|---|---:|
-| Jobs processed / fetch attempts | 15 / 15 |
-| Valid refreshes A / B | 0 / 3 |
-| Fetch attempts per valid refresh | 5.00 |
-| False successes writing zero | 12 |
-| First B job wait | 2920.4 ms |
-| Peak oldest pending age | 3 s |
+A valid refresh requires HTTP 200, the expected stored likes and revision
+and succeeded status. JobProcessed includes releases. First wait measures
+dispatch request to JobProcessing with a monotonic clock, including setup.
+Pending age samples the Redis ready-list head after each initial delivery,
+using its original creation timestamp with one-second precision. Delayed jobs
+are excluded until promoted. The peak did not improve. This is one local run.
+The clock jump lets all retry delays expire together. It verifies recovery
+but does not measure real recovery latency or continuous throughput.
 
-Wait uses a monotonic clock from dispatch request to JobProcessing. Pending
-age uses Redis head creation time sampled after each completion at one-second
-resolution. Timing varies. The worker starts after all submissions, so wait
-includes setup. The burst metrics exclude the following probes.
+The broken handler postponed 12 invalid snapshots by 72 hours. Fixed jobs
+kept the last valid data until the retries succeeded. The trace links account,
+profile, job UUID, delivery, attempt UUID, status and retry delay.
 
-- After removing the simulated rate limit and advancing Laravel time by 61 s,
-  a scheduler scan queued zero jobs. All 12 wrong zeros remained because the
-  broken handler scheduled them 72 hours ahead. There were no retries.
-- To force reverse completion, the first fetch pauses while a second fetch
-  runs after advancing the in-memory lock clock by 51 s. Revision 11 writes
-  zero. The late revision 10 replaces the payload with 120000 likes but the
-  column stays zero. Eloquent sees 120000 as unchanged on the original model.
-  This controlled interleaving does not require two OS processes.
-- The replay probe interrupts a reserved job after the autocommitted MySQL
-  update and before Redis acknowledgement. Advancing Laravel time 61 s past
-  reservation triggers redelivery with the same UUID (retry_after 60 s).
-  With tries=1 the worker rejects delivery 2 before fetching again. The row
-  stays unchanged. This tests Redis redelivery and the attempt limit, not
-  handler idempotence, a process kill or Horizon supervision.
+- Overlap uses an in-memory lease and a 51 s clock advance. A late revision 10
+  overwrote revision 11 in the broken run. The fixed row kept 121000 likes and
+  revision 11 in both JSON and columns.
+- Replay reserves a real Redis job, runs the refresh action to commit the
+  MySQL write and withholds ACK. After a simulated 61 s, the same job UUID
+  returns. The old one-try worker rejects it. The fixed worker acknowledges
+  the fresh snapshot without a second fetch. Both rows stay unchanged.
+  This exercises redelivery without killing a process or testing Horizon restart.
+
+See [architecture](architecture.md) for the application layout.

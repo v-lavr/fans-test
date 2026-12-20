@@ -1,0 +1,88 @@
+--- a/app/Jobs/RefreshProfileJob.php
++++ b/app/Jobs/RefreshProfileJob.php
+@@ -9,22 +9,19 @@
+ use Illuminate\Contracts\Queue\ShouldQueue;
+ use Illuminate\Foundation\Queue\Queueable;
+ use Illuminate\Support\Facades\Bus;
+-use Illuminate\Support\Facades\Cache;
+-use Illuminate\Support\Facades\Log;
+-use RuntimeException;
+ use Throwable;
+
+ class RefreshProfileJob implements ShouldBeUnique, ShouldQueue
+ {
+     use Queueable;
+
+-    public int $tries = 3;
++    public int $tries = 1;
+
+     public int $timeout = 35;
+
+-    public int $uniqueFor = 300;
++    public int $uniqueFor = 90;
+
+-    public function __construct(public int $profileId, public ?int $accountId = null) {}
++    public function __construct(public int $profileId) {}
+
+     public function uniqueId(): string
+     {
+@@ -35,44 +32,15 @@
+     {
+         $changed = Profile::whereKey($this->profileId)->where('scope', '!=', Profile::activeScope())->where('refresh_status', 'queued')
+             ->update(['refresh_status' => 'failed', 'queued_at' => null, 'failure_summary' => 'Profile source changed']);
+-        if ($changed) {
+-            return;
+-        }
+-
+-        $delay = $refresh->execute($this->profileId, $this->attempts(), $this->tries);
+-        $profile = Profile::find($this->profileId, ['attempt_id', 'refresh_status']);
+-        Log::info('Profile delivery', [
+-            'account' => $this->accountId ?? null, 'profile' => $this->profileId, 'job' => $this->job?->uuid(),
+-            'delivery' => $this->attempts(), 'attempt_id' => $profile?->attempt_id,
+-            'status' => $profile?->refresh_status, 'retry_seconds' => $delay,
+-        ]);
+-        if ($delay === 0) {
+-            $this->fail(new RuntimeException('Profile refresh failed'));
+-        } elseif ($delay !== null) {
+-            $this->release($delay);
++        if (! $changed) {
++            $refresh->execute($this->profileId);
+         }
+     }
+
+-    /** Pace new jobs per tracking account without spending worker attempts on throttling. */
+-    private static function dispatchDelay(int $accountId): int
+-    {
+-        $key = 'profiles:slots:'.$accountId;
+-        $rate = max(1, (int) config('profiles.jobs_per_second'));
+-
+-        return Cache::lock($key.':lock', 5)->block(2, function () use ($key, $rate) {
+-            $now = now()->timestamp;
+-            $slot = max($now * $rate, (int) Cache::get($key, 0));
+-            $delay = intdiv($slot, $rate) - $now;
+-            Cache::put($key, $slot + 1, $delay + 2);
+-
+-            return $delay;
+-        });
+-    }
+-
+-    public static function request(Profile $profile, int $accountId): bool
++    public static function request(Profile $profile): bool
+     {
+         // Reserve first: a rejected unique dispatch must never leave a false queued status.
+-        $job = new self($profile->id, $accountId);
++        $job = new self($profile->id);
+         $lock = app(UniqueLock::class);
+         if (! $lock->acquire($job)) {
+             return false;
+@@ -86,10 +54,6 @@
+
+                 return false;
+             }
+-            $delay = self::dispatchDelay($accountId);
+-            if ($delay > 0) {
+-                $job->delay($delay);
+-            }
+             Bus::dispatch($job);
+         } catch (Throwable $e) {
+             $lock->release($job);

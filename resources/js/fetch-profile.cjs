@@ -1,14 +1,19 @@
 const Scrapy = require('@imperatrona/onlyfans-scraper');
 const axios = require('axios');
 
-axios.defaults.maxContentLength = 1024 * 1024;
+const maxBytes = Number(process.argv[3]);
+if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
+    throw new Error('Invalid profile response size limit');
+}
+
+axios.defaults.maxContentLength = maxBytes;
 axios.defaults.maxRedirects = 0;
 
 async function fetchProfile(username) {
     const profile = await new Scrapy().getUser(username);
     const payload = JSON.stringify(profile);
 
-    if (Buffer.byteLength(payload) > axios.defaults.maxContentLength) {
+    if (Buffer.byteLength(payload) > maxBytes) {
         throw new Error('Response too large');
     }
 
