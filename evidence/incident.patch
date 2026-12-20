@@ -1,0 +1,32 @@
+--- a/app/Profiles/Actions/RefreshProfile.php
++++ b/app/Profiles/Actions/RefreshProfile.php
+@@ -28,14 +28,23 @@
+             }
+             try {
+                 $data = $this->provider->fetch($profile->username);
+-                $normalized = $this->normalizer->normalize($data);
+-                $this->accept($profile, $data, $normalized['likes'], $normalized['revision']);
+-            } catch (Throwable $error) {
+-                $this->fail($profile, $error);
+-                if ($error instanceof QueryException || $error instanceof \Error) {
+-                    throw new \RuntimeException('Profile processing failed.');
++            } catch (\RuntimeException $error) {
++                if (! in_array($error->getCode(), [429, 500], true)) {
++                    throw $error;
+                 }
++                $data = (object) [];
+             }
++
++            $likes = $data->likes ?? 0;
++            $profile->forceFill([
++                'likes' => $likes,
++                'revision' => $data->revision ?? null,
++                'raw_payload' => $data,
++                'refresh_status' => 'succeeded',
++                'failure_summary' => null,
++                'last_success_at' => now(),
++                'next_due_at' => now()->addHours(Profile::intervalHours($likes)),
++            ])->save();
+         });
+     }
+ 

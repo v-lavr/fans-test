@@ -27,7 +27,7 @@ flowchart TD
     Action --> Live["ScraperProvider"]
     Action --> Sample["FixtureProvider"]
     Action --> Stub["PlaywrightProvider: unavailable"]
-    Live --> Validate{"Valid identity and likes?"}
+    Live --> Validate{"Valid likes and revision?"}
     Sample --> Validate
     Validate -->|No| Reject["Report failure and keep last snapshot"]
     Validate -->|Yes| Write["Check attempt UUID and upstream revision"]
@@ -152,9 +152,9 @@ unique scoped usernames and known external IDs. Index scope and next_due_at.
 New tracked rows may have no accepted snapshot. A null due time makes them eligible
 immediately. A failed first fetch must never look like a profile with zero likes.
 
-The P1 acceptance minimum is a matching username, a positive integer ID and a
-nonnegative integer reactedCount. For madison420ivy the expected ID is 5140520.
-Only reactedCount maps to likes. Preserve every public field in raw_payload, including
+The live provider supplies reactedCount. The normalizer also accepts likes and
+profile.likes. Counts must be nonnegative integers. The refresh action trusts
+the provider to return the requested profile. Preserve every public field in raw_payload, including
 nested objects, unknown keys and explicit nulls. Name, avatar, media counts and
 subscriber count are optional. Never interpret upstream HTML as trusted markup.
 
@@ -165,9 +165,9 @@ subscriber count are optional. Never interpret upstream HTML as trusted markup.
    duplicate pending work across all tracking users.
 2. Acquire a nonblocking Redis lock for that profile. Recheck scope and eligibility.
    Assign a new attempt_id UUID in a short row-locked transaction before calling the source.
-3. Validate the response before replacing data. Reject errors, wrong identity,
+3. Validate the response before replacing data. Reject errors,
    missing or invalid likes. Explicit zero is valid.
-4. Lock the row and verify identity, scope, running status, expiry and attempt_id.
+4. Lock the row and verify the tracked username, scope, running status, expiry and attempt_id.
    Save the snapshot and timestamps atomically. Once a revision has been accepted,
    reject missing, equal or lower revisions and preserve the last valid snapshot.
 5. Calculate next_due_at from the successful commit time in UTC. Above 100000 likes
@@ -216,7 +216,7 @@ contact OnlyFans or download media. The local dashboard is optional in Goal.md a
 
 | Assessment area | P1 coverage | Remaining evidence for the full assignment |
 |---|---|---|
-| Data retrieval (70%) | Complete public snapshot, identity checks, manual live verification, shared scheduled refresh | Demonstrate a real fetch and compare all fields with that same response. Measure elapsed time and process-tree memory. |
+| Data retrieval (70%) | Complete public snapshot, manual live verification, shared scheduled refresh | Demonstrate a real fetch and compare all fields with that same response. Measure elapsed time and process-tree memory. |
 | Queue recovery (15%) | Unique dispatch, execution lock, guarded writes and bounded timeouts | Later demonstrate bounded retries, account fairness, recovery and replay after commit. |
 | Operational evidence (15%) | Safe failure reporting, focused tests and setup guide | Later compare identical workloads, verify stored data and document incident response and scaling limits. |
 

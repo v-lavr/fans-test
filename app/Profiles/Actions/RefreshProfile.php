@@ -52,16 +52,6 @@ final class RefreshProfile
         });
     }
 
-    private function validateIdentity(Profile $profile, object $data): void
-    {
-        $expected = $profile->external_id ?? ($profile->username === 'madison420ivy' ? 5140520 : null);
-        if (! is_int($data->id ?? null) || $data->id <= 0
-            || ($expected !== null && $expected !== $data->id)
-            || ! is_string($data->username ?? null) || strtolower($data->username) !== $profile->username) {
-            throw new UnexpectedValueException('Invalid profile');
-        }
-    }
-
     private function accept(Profile $profile, object $data, int $likes, ?int $revision): void
     {
         DB::transaction(function () use ($profile, $data, $likes, $revision) {
@@ -78,7 +68,6 @@ final class RefreshProfile
                 return;
             }
 
-            $this->validateIdentity($current, $data);
             $time = now()->toImmutable();
             $current->forceFill([
                 'external_id' => $data->id,

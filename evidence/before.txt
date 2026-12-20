@@ -1,0 +1,8 @@
+a_old HTTP 200 status=succeeded likes=120000 revision=10 success_advanced=1
+a_nested HTTP 200 status=succeeded likes=0 revision=11 success_advanced=1
+a_limit1 HTTP 429 status=succeeded likes=0 revision=null success_advanced=1
+a_limit2 HTTP 429 status=succeeded likes=0 revision=null success_advanced=1
+a_server HTTP 500 status=succeeded likes=0 revision=null success_advanced=1
+b_ok HTTP 200 status=succeeded likes=0 revision=11 success_advanced=1
+processed=6 valid=1 attempts_per_valid=6.0 max_pending_age=5s (simulated)
+PHPUnit exit code 1 (expected assertion failure)

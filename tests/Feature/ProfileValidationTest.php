@@ -28,7 +28,7 @@ class ProfileValidationTest extends TestCase
         foreach ([-1, 'abc', null, false] as $v) {
             $seq->push(json_encode($base + ['reactedCount' => $v]));
         }
-        $seq->push(json_encode(['id' => 123, 'username' => 'madison420ivy', 'reactedCount' => 1]));
+        $seq->push(json_encode($base + ['error' => 'Unavailable', 'reactedCount' => 1]));
         $action = app(RefreshProfile::class);
         $action->execute($p->id);
         $p->refresh();
